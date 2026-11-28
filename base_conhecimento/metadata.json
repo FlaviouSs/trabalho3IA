@@ -1,0 +1,79 @@
+[
+  {
+    "id": "doc1",
+    "filename": "california.txt",
+    "title": "California",
+    "description": "U.S. state",
+    "source_name": "Wikipedia - California",
+    "source_url": "https://en.wikipedia.org/wiki/California",
+    "canonical_url": "https://en.wikipedia.org/wiki/California",
+    "license": "Creative Commons Attribution-Share Alike 4.0 (https://creativecommons.org/licenses/by-sa/4.0/deed.en)",
+    "language": "en"
+  },
+  {
+    "id": "doc2",
+    "filename": "california_housing_shortage.txt",
+    "title": "California housing shortage",
+    "description": "Extended and increasing shortage since 1970",
+    "source_name": "Wikipedia - California housing shortage",
+    "source_url": "https://en.wikipedia.org/wiki/California_housing_shortage",
+    "canonical_url": "https://en.wikipedia.org/wiki/California_housing_shortage",
+    "license": "Creative Commons Attribution-Share Alike 4.0 (https://creativecommons.org/licenses/by-sa/4.0/deed.en)",
+    "language": "en"
+  },
+  {
+    "id": "doc3",
+    "filename": "housing_crisis.txt",
+    "title": "Housing crisis",
+    "description": "Acute failures in the housing market",
+    "source_name": "Wikipedia - Housing crisis",
+    "source_url": "https://en.wikipedia.org/wiki/Housing_crisis#Housing_shortage",
+    "canonical_url": "https://en.wikipedia.org/wiki/Housing_crisis",
+    "license": "Creative Commons Attribution-Share Alike 4.0 (https://creativecommons.org/licenses/by-sa/4.0/deed.en)",
+    "language": "en"
+  },
+  {
+    "id": "doc4",
+    "filename": "census_block_group.txt",
+    "title": "Census block group",
+    "description": "Geographic unit used by the US Census",
+    "source_name": "Wikipedia - Census block group",
+    "source_url": "https://en.wikipedia.org/wiki/Census_block_group",
+    "canonical_url": "https://en.wikipedia.org/wiki/Census_block_group",
+    "license": "Creative Commons Attribution-Share Alike 4.0 (https://creativecommons.org/licenses/by-sa/4.0/deed.en)",
+    "language": "en"
+  },
+  {
+    "id": "doc5",
+    "filename": "economy_of_california.txt",
+    "title": "Economy of California",
+    "description": "Overview of the economy of the U.S. state of California",
+    "source_name": "Wikipedia - Economy of California",
+    "source_url": "https://en.wikipedia.org/wiki/Economy_of_California",
+    "canonical_url": "https://en.wikipedia.org/wiki/Economy_of_California",
+    "license": "Creative Commons Attribution-Share Alike 4.0 (https://creativecommons.org/licenses/by-sa/4.0/deed.en)",
+    "language": "en"
+  },
+  {
+    "id": "doc6",
+    "filename": "right_to_housing.txt",
+    "title": "Right to housing",
+    "description": "Economic, social and cultural right",
+    "source_name": "Wikipedia - Right to housing",
+    "source_url": "https://en.wikipedia.org/wiki/Right_to_housing",
+    "canonical_url": "https://en.wikipedia.org/wiki/Right_to_housing",
+    "license": "Creative Commons Attribution-Share Alike 4.0 (https://creativecommons.org/licenses/by-sa/4.0/deed.en)",
+    "language": "en"
+  },
+  {
+    "id": "doc7",
+    "filename": "california_guide_wikivoyage.txt",
+    "title": "California",
+    "description": "state of the United States of America",
+    "source_name": "Wikivoyage - California",
+    "source_url": "https://en.wikivoyage.org/wiki/California",
+    "canonical_url": "https://en.wikivoyage.org/wiki/California",
+    "license": "Creative Commons Attribution-Share Alike 4.0 (https://creativecommons.org/licenses/by-sa/4.0/deed.en)",
+    "language": "en"
+  }
+]

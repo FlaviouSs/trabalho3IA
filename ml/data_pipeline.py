@@ -86,14 +86,18 @@ def format_table(df, index_label=None, group_size=0):
 
     headers = [str(col) for col in table_df.columns]
     is_numeric = [pd.api.types.is_numeric_dtype(table_df[col]) for col in table_df.columns]
+    is_integer = [
+        col == "count" or pd.api.types.is_integer_dtype(table_df[col])
+        for col in table_df.columns
+    ]
 
     formatted_rows = []
     for _, row in table_df.iterrows():
         cells = []
-        for col, numeric in zip(table_df.columns, is_numeric):
+        for col, numeric, integer in zip(table_df.columns, is_numeric, is_integer):
             val = row[col]
             if numeric:
-                cells.append(f"{int(val)}" if col == "count" else f"{val:.4f}")
+                cells.append(f"{int(val)}" if integer else f"{val:.4f}")
             else:
                 cells.append(str(val))
         formatted_rows.append(cells)
