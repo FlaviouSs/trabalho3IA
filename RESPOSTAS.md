@@ -198,7 +198,94 @@ A visualização em `ml/q2_diagnostics.png` complementa as métricas agregadas a
 
 ## Q3 – Modelagem de Linguagem e Alinhamento
 
-> *[A preencher após implementação da Q3]*
+### Arquivos relevantes
+- `linguagem/corpus.py` — carregamento dos documentos públicos e metadados, extração de sentenças e divisão determinística treino/validação (`SEED = 2221875`).
+- `linguagem/vocabulary.py` — treinamento e aplicação do tokenizador BPE (`tokenizers`), construção do vocabulário e decodificação de subpalavras.
+- `linguagem/ngram_model.py` — implementação da classe `NGramLanguageModel` (Unigram, Bigram e Trigram com suavização e interpolação), cálculo de entropia cruzada/perplexidade e geração autoregressiva de sentenças.
+- `base_conhecimento/metadata.json` — registro de origem, URL e licença de todas as fontes públicas utilizadas.
+
+### 3.1 Corpus público, fontes e divisão treino/validação
+O corpus foi montado diretamente a partir do texto literal de sete páginas públicas em inglês relacionadas ao domínio da Califórnia, mercado habitacional, crise de moradia e unidades censitárias, todas licenciadas sob **Creative Commons Attribution-Share Alike 4.0 (CC BY-SA 4.0)**:
+
+| ID | Arquivo | Origem (URL) | Palavras | Sentenças |
+| :--- | :--- | :--- | ---: | ---: |
+| `doc1` | `base_conhecimento/california.txt` | `https://en.wikipedia.org/wiki/California` | 14965 | 652 |
+| `doc2` | `base_conhecimento/california_housing_shortage.txt` | `https://en.wikipedia.org/wiki/California_housing_shortage` | 9347 | 243 |
+| `doc3` | `base_conhecimento/housing_crisis.txt` | `https://en.wikipedia.org/wiki/Housing_crisis#Housing_shortage` | 2004 | 80 |
+| `doc4` | `base_conhecimento/census_block_group.txt` | `https://en.wikipedia.org/wiki/Census_block_group` | 163 | 9 |
+| `doc5` | `base_conhecimento/economy_of_california.txt` | `https://en.wikipedia.org/wiki/Economy_of_California` | 4607 | 194 |
+| `doc6` | `base_conhecimento/right_to_housing.txt` | `https://en.wikipedia.org/wiki/Right_to_housing` | 1809 | 70 |
+| `doc7` | `base_conhecimento/california_guide_wikivoyage.txt` | `https://en.wikivoyage.org/wiki/California` | 13260 | 528 |
+
+Após remoção apenas das seções finais de referências/links de navegação e extração de sentenças limpas em `extract_sentences()`, o corpus totalizou 1776 sentenças, divididas aleatoriamente (`SEED = 2221875`, proporção 80/20) em:
+- **Treino:** 1421 sentenças (33083 palavras; 53362 tokens BPE).
+- **Validação:** 355 sentenças (8709 palavras; 14609 tokens BPE).
+
+### 3.2 Tokenização BPE e tratamento do vocabulário
+Em `linguagem/vocabulary.py`, utilizou-se a biblioteca `tokenizers` (Hugging Face, versão `0.23.3`) para treinar um tokenizador **BPE (*Byte-Pair Encoding*)** de subpalavras **exclusivamente sobre as sentenças de treino** (`train_from_iterator`), evitando vazamento da validação:
+
+- **Maiúsculas:** `normalizers.Sequence([NFKC(), Lowercase()])` converte todo o texto para minúsculas, unificando ocorrências como `California` e `california`.
+- **Pontuação:** `pre_tokenizers.Whitespace()` separa palavras nos espaços e isola sinais de pontuação (vírgulas, pontos, hífens, apóstrofos, cifrões) como tokens independentes antes das fusões BPE. Limites de frase são marcados por `<s>` (início) e `</s>` (fim).
+- **Números:** dígitos passam pelo mesmo pré-tokenizador e são agrupados pelo BPE conforme frequência no treino (por exemplo, `1990` é dividido em blocos frequentes como `199` e `##0`).
+- **Vocabulário e tokens desconhecidos (`<UNK>`):** definiu-se `vocab_size = 2500` e `min_frequency = 2` no `BpeTrainer`, com prefixo `##` para continuações de subpalavras (reconstruídas pelo `decoders.WordPiece(prefix="##")`) e reserva dos tokens especiais `<s>`, `</s>` e `<UNK>`. Caracteres ausentes com frequência mínima 2 no treino são mapeados para `<UNK>`.
+
+Resumo observado:
+- Tamanho final do vocabulário: 2500 tokens (2499 alvos possíveis, excluindo `<s>`)
+- Treino: 53362 tokens com 0 ocorrências de `<UNK>` (0.000%)
+- Validação: 14609 tokens com apenas 5 ocorrências de `<UNK>` (0.034%), evidenciando como a segmentação em subpalavras reduz drasticamente tokens fora do vocabulário em relação à tokenização por palavra inteira.
+
+### 3.3 Modelos $n$-grama, suavização, entropia cruzada e perplexidade
+Em `linguagem/ngram_model.py`, implementou-se a classe `NGramLanguageModel` em Python puro para estimar probabilidades condicionais com suavização aditiva (Add-$\alpha$, evitando probabilidades zero e $\ln(0)$):
+
+$$P_{\alpha}(w_t \mid w_{t-n+1:t-1}) = \frac{C(w_{t-n+1:t-1}, w_t) + \alpha}{C(w_{t-n+1:t-1}) + \alpha \cdot |V|}$$
+
+Avaliou-se também uma configuração `Trigram_Interp` ($0.6 \cdot P_{\text{trigram}}(\alpha=0.02) + 0.4 \cdot P_{\text{bigram}}(\alpha=0.05)$). A entropia cruzada média em *nats* ($H = -\frac{1}{M}\sum_{t=1}^{M}\ln P(w_t \mid \text{contexto}_t)$) e a perplexidade ($\text{PPL} = e^H$) foram calculadas exatamente sobre os mesmos tokens-alvo de treino e validação:
+
+| Modelo | Ordem | $\alpha$ | `train_ce` | `train_ppl` | `val_ce` | `val_ppl` |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `Unigram_a1.0` | 1 | 1.0000 | 6.4580 | 637.7762 | 6.4907 | 658.9849 |
+| `Bigram_a1.0` | 2 | 1.0000 | 6.2435 | 514.6702 | 6.6514 | 773.8450 |
+| `Bigram_a0.01` | 2 | 0.0100 | 3.6545 | 38.6470 | 5.4741 | 238.4370 |
+| `Trigram_a0.01` | 3 | 0.0100 | 3.1487 | 23.3061 | 6.5350 | 688.8064 |
+| `Trigram_Interp` | 3 | 0.0200 | 3.8134 | 45.3064 | 5.7252 | 306.5087 |
+
+**Análise comparativa:**
+- `Unigram_a1.0` ignora o contexto anterior e obtém perplexidade 658.98 na validação.
+- `Bigram_a1.0` piora na validação (773.85) porque a suavização de Laplace pura ($\alpha = 1.0$) soma $\alpha \cdot |V| = 2499$ pseudocontagens a cada contexto, roubando massa excessiva de pares raros para combinações não vistas.
+- `Bigram_a0.01` corrige esse excesso e alcança o **melhor resultado na validação** (entropia cruzada 5.4741 nats e perplexidade **238.44**, queda de 63.8% em relação ao Unigram).
+- `Trigram_a0.01` exibe *overfitting* por esparsidade: ajusta fortemente o treino (PPL 23.31), mas encontra poucos contextos idênticos de dois tokens na validação (PPL 688.81). A interpolação em `Trigram_Interp` mitiga essa esparsidade ao recuar para o Bigram, reduzindo a perplexidade na validação para 306.51.
+
+### 3.4 Previsão do próximo token e comportamento autoregressivo
+Pela regra da cadeia, um modelo autoregressivo decompõe a probabilidade conjunta da sequência como produto de probabilidades condicionais sequenciais: $P(w_1, \dots, w_m) = \prod_{t=1}^{m} P(w_t \mid w_1, \dots, w_{t-1})$. Para prever o próximo token ou gerar texto, o modelo calcula $P(\cdot \mid \text{contexto})$ sobre todo o vocabulário e seleciona o token mais provável passo a passo até `</s>`.
+
+Exemplos observados de previsão de próximo token e continuação decodificada (`generate_text()`):
+
+- **Prompt `'California'`:**
+  - `Unigram_a1.0`: `the` (4.0%), `,` (3.8%), `.` (2.9%) $\rightarrow$ `california the the the the...` (sem memória do prefixo).
+  - `Bigram_a0.01`: `'` (13.6%), `,` (7.6%), `is` (7.5%) $\rightarrow$ `california ' s.`
+  - `Trigram_Interp`: `'` (14.0%), `has` (13.0%), `is` (11.0%) $\rightarrow$ `california ' s.`
+- **Prompt `'San Francisco'`:**
+  - `Bigram_a0.01`: `bay` (23.5%), `,` (12.2%), `.` (6.1%) $\rightarrow$ `san francisco bay area, and the state ' s.`
+  - `Trigram_Interp`: `bay` (16.6%), `,` (8.6%), `.` (4.3%) $\rightarrow$ `san francisco bay area, and the san francisco`
+- **Prompt `'The housing shortage'`:**
+  - `Bigram_a0.01`: `of` (12.3%), `,` (6.1%), `has` (6.1%) $\rightarrow$ `the housing shortage of the state ' s.`
+  - `Trigram_Interp`: `,` (2.9%), `has` (1.9%), `of` (1.6%) $\rightarrow$ `the housing shortage, and the san francisco bay area, and`
+- **Prompt `'A census block'`:**
+  - `Bigram_a0.01`: `group` (12.8%), `groups` (7.7%), `##ed` (2.6%) $\rightarrow$ `a census block group of the state ' s.`
+  - `Trigram_Interp`: `group` (4.8%), `.` (1.4%), `groups` (0.9%) $\rightarrow$ `a census block group of the state ' s.`
+
+Os exemplos demonstram o ganho local ao incorporar contexto (`bay area`, `census block group`), mas também a limitação estrutural da janela fixa de Markov: após poucas palavras, o modelo perde a memória do início da frase e converge para expressões de alta frequência ou ciclos curtos.
+
+### 3.5 Fundamentos de Transformers e Alinhamento
+- **Tokenização vs. Embedding:** a tokenização segmenta o texto em unidades discretas (subpalavras BPE) e as associa a índices inteiros de um vocabulário, sem relação métrica entre IDs. O *embedding* mapeia cada índice discreto em um vetor denso contínuo em $\mathbb{R}^d$, aprendido durante o treino para que tokens com papéis semânticos ou sintáticos próximos ocupem regiões próximas do espaço vetorial.
+- **Necessidade da máscara causal:** um modelo autoregressivo deve estimar $P(w_t \mid w_{<t})$ sem acessar tokens futuros. Como o Transformer processa toda a sequência de treino em paralelo na matriz de atenção, a máscara causal aplica $-\infty$ acima da diagonal principal antes do *softmax*, zerando pesos para posições $j > t$ e impedindo vazamento de informação do futuro.
+- **Atenção, múltiplas cabeças e transformação por posição no Transformer:** a autoatenção (*self-attention*) calcula pesos dinâmicos entre *Queries*, *Keys* e *Values* ao longo de toda a janela de contexto, superando a memória fixa de 1 ou 2 tokens dos $n$-gramas. Com **múltiplas cabeças**, o modelo aprende múltiplos subespaços paralelos de atenção (capturando simultaneamente relações sintáticas, geográficas e referenciais). Após a atenção e conexões residuais, a **transformação por posição** (rede *feed-forward* aplicada independentemente em cada posição) acrescenta capacidade não linear, enquanto a codificação posicional preserva a ordem dos tokens.
+- **Pré-treinamento, SFT, RLHF (PPO) e DPO:**
+  - *Pré-treinamento:* otimiza a previsão do próximo token em larga escala sobre corpus amplos, conferindo fluência e conhecimento geral, mas sem seguir instruções de forma confiável.
+  - *SFT (Supervised Fine-Tuning):* ajusta o modelo sobre pares curados de instrução e resposta ideal usando entropia cruzada, ensinando formato conversacional e obediência a tarefas.
+  - *RLHF com PPO:* treina um modelo de recompensa separado sobre preferências humanas e otimiza a política do LLM via aprendizado por reforço (PPO) com restrição de divergência KL em relação ao modelo SFT.
+  - *DPO (Direct Preference Optimization):* reparametriza o objetivo de preferência diretamente em uma perda supervisionada sobre pares *(resposta preferida, resposta rejeitada)*, eliminando a necessidade de treinar um modelo de recompensa separado e rodar amostragem PPO.
+- **Por que nenhuma dessas etapas garante factualidade, segurança ou ausência de viés:** todas elas otimizam plausibilidade estatística ou alinhamento a preferências humanas, não verificação em fontes externas. Por isso, modelos pré-treinados ou alinhados ainda podem alucinar fatos desatualizados ou ausentes (exigindo recuperação via RAG e ferramentas na Q4), reproduzir vieses dos dados e dos anotadores humanos, e permanecer vulneráveis a entradas adversariais (exigindo guardrails explícitos na Q5).
 
 ---
 
