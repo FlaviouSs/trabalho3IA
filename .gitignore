@@ -12,5 +12,6 @@ __pycache__/
 .pytest_cache/
 .ipynb_checkpoints/
 
-# Modelos serializados
+# Modelos serializados e caches locais de embeddings
 *.joblib
+agente/.cache/
