@@ -291,7 +291,239 @@ Os exemplos demonstram o ganho local ao incorporar contexto (`bay area`, `census
 
 ## Q4 – RAG, Ferramentas, ReAct e MCP
 
-> *[A preencher após implementação da Q4]*
+### Arquivos relevantes
+- `agente/rag.py` — pipeline RAG completo em 6 estágios (`load_documents`, `chunk_documents`, `TfidfEmbedder` / `OllamaEmbedder`, `VectorStore`, `retrieve`, `generate_grounded_answer`) e bateria de avaliação em inglês, português (*cross-lingual*) e fora do domínio.
+- `agente/tools.py` — definição dos contratos estritos das ferramentas (`ToolDefinition`, `ToolRegistry`), validação defensiva de tipos/limites (`CALIFORNIA_FEATURE_SPECS`) e integração com `ml/best_model.joblib` e `RAGPipeline`.
+- `agente/mcp.py` — implementação JSON-RPC 2.0 do Model Context Protocol identificando **Host** (`MCPHostSession`), **MCP Client** (`MCPClient`) e **MCP Server** (`MCPServer`), além de suporte `--stdio`.
+- `agente/llm.py` — cliente HTTP para o Ollama `/api/chat` (`OllamaChatClient`) e *mock* determinístico offline (`ScriptedLLMClient`).
+- `agente/react_agent.py` — *harness* executável no padrão ReAct (`ReActAgent`) com rastreamento estritamente observável (`ReActTraceStep`) e portão determinístico de evidências (`HARNESS_ENFORCE_RAG_CHECK`).
+
+---
+
+### 4.1 Capacidades do agente e papel do *Harness*
+O agente responde perguntas sobre o domínio **California Housing / Economia e Demografia da Califórnia** integrando um LLM local via Ollama (`gemma4:latest` como padrão; `qwen2.5:3b` e `qwen2.5:1.5b` configuráveis como *fallbacks*) a um *harness* determinístico em Python com três capacidades centrais:
+
+1. **Recuperação na base de conhecimento (`search_knowledge_base` + `list_knowledge_sources`):** busca trechos nos 7 documentos públicos de `base_conhecimento/` com URLs e títulos originais.
+2. **Previsão supervisionada Q2 com entradas explícitas (`predict_california_housing_price`):** aciona o pipeline `StandardScaler` + `RandomForestRegressor` serializado em `ml/best_model.joblib` quando o usuário fornece os 8 atributos numéricos do grupo de blocos censitários.
+3. **Citação de fontes ou abstenção fundamentada:** toda resposta factual referencia explicitamente `[doc_id]`; quando a busca não atinge o limiar mínimo de relevância (`sufficient_evidence=false`) ou quando faltam parâmetros numéricos, o agente se abstém ou relata o erro de validação sem inventar dados.
+
+---
+
+### 4.2 Pipeline RAG de 6 estágios, avaliação e busca lexical vs. semântica
+Em `agente/rag.py`, a classe `RAGPipeline` compõe seis estágios explícitos:
+
+1. **Carregamento (`load_documents`):** reutiliza `linguagem.corpus.load_corpus_documents()`, carregando os 7 textos e metadados de `base_conhecimento/metadata.json`.
+2. **Chunking (`chunk_documents`):** segmentação em janelas deslizantes de `chunk_size=140` palavras com sobreposição `overlap=30`, produzindo **421 chunks** (`doc1`: 136, `doc2`: 85, `doc3`: 18, `doc4`: 2, `doc5`: 42, `doc6`: 17, `doc7`: 121) com preservação de `chunk_id`, `doc_id`, título e URL.
+3. **Embeddings (`TextEmbedder`):** dois provedores atrás da mesma interface:
+   - *Baseline lexical determinístico (`TfidfEmbedder`):* `TfidfVectorizer` com `ngram_range=(1, 2)`, `stop_words="english"`, `sublinear_tf=True` e normalização L2 (**29.320** features).
+   - *Embeddings densos locais (`OllamaEmbedder`):* modelo multilíngue **`bge-m3`** via `POST /api/embed` com normalização L2 (**1.024** dimensões).
+4. **Armazenamento (`VectorStore` + cache em disco):** índice em memória alinhando a tupla de `Chunk` à matriz de vetores, com cache SHA-256 gravado em `agente/.cache/` (1,7 MB para o índice do `bge-m3`).
+5. **Recuperação (`retrieve`):** ranqueamento por similaridade do cosseno (`cosine_similarity`) com `top_k=3` e limiar mínimo de relevância (`min_score=0.10` no TF-IDF; `min_score=0.45` no `bge-m3`).
+6. **Geração fundamentada / Abstenção (`generate_grounded_answer`):** delega a `generator_fn` / loop ReAct com LLM ou sintetiza de forma extrativa e determinística (`_build_extractive_answer`), citando apenas os documentos efetivamente utilizados ou emitindo abstenção explícita quando nenhum chunk supera `min_score`.
+
+**Avaliação quantitativa (`.venv/bin/python -m agente.rag`, `top_k=3`):**
+Foram avaliadas **10 consultas em inglês** (`Q01`–`Q10`), **6 consultas em português *cross-lingual*** (`PT01`–`PT06`) e **3 consultas fora do domínio** (`OOD01`–`OOD03`):
+
+| Modelo | Dim | EN `Hit@3` | EN `Recall@3` | EN `Prec@3` | PT `Hit@3` | PT `Recall@3` | PT `Prec@3` | OOD Abst |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `tfidf (lexical 1-2g)` | 29320 | 1.0000 | 1.0000 | 0.9000 | 0.1667 | 0.1667 | 0.1667 | 1.0000 |
+| `ollama:bge-m3 (dense)` | 1024 | 1.0000 | 0.9500 | 0.8333 | 1.0000 | 0.9167 | 0.7778 | 1.0000 |
+
+Detalhamento das 16 consultas de domínio (`ollama:bge-m3` vs. `tfidf`):
+
+| ID | Tema / Pergunta resumida | Esperado | Recuperado (`tfidf`) | TopScore (`tfidf`) | Recuperado (`bge-m3`) | TopScore (`bge-m3`) | `Hit@3` / `Rec@3` / `Prec@3` (`bge-m3`) |
+| :--- | :--- | :--- | :--- | ---: | :--- | ---: | :--- |
+| `Q01` | Census block group e 12º dígito FIPS | `doc4` | `doc4` | 0.4813 | `doc4,doc4` | 0.7672 | 1.0000 / 1.0000 / 1.0000 |
+| `Q02` | Escassez habitacional CA e atrasos CEQA | `doc2` | `doc2,doc2` | 0.1485 | `doc5,doc2,doc2` | 0.6557 | 1.0000 / 1.0000 / 0.6667 |
+| `Q03` | Hilber e Schöni (2022), zoneamento e Japão | `doc3` | `doc3,doc3,doc3` | 0.2186 | `doc3,doc3,doc3` | 0.5607 | 1.0000 / 1.0000 / 1.0000 |
+| `Q04` | GSP da Califórnia em 2025 e maior setor GDP | `doc5` | `doc1,doc1,doc5` | 0.2242 | `doc5,doc1,doc5` | 0.7207 | 1.0000 / 1.0000 / 0.6667 |
+| `Q05` | Maior empregador único e setor de saúde | `doc5` | `doc5` | 0.2627 | `doc5,doc1,doc1` | 0.7045 | 1.0000 / 1.0000 / 0.3333 |
+| `Q06` | Direito à moradia (ICESCR) e caso Grootboom | `doc6` | `doc6,doc6,doc6` | 0.1547 | `doc6,doc6,doc6` | 0.6859 | 1.0000 / 1.0000 / 1.0000 |
+| `Q07` | Rios do Vale Central e altitude de Mount Whitney | `doc1` | `doc1,doc7,doc1` | 0.2179 | `doc1,doc1,doc7` | 0.5725 | 1.0000 / 1.0000 / 0.6667 |
+| `Q08` | Parques nacionais na CA e aeroportos no BART | `doc7` | `doc7,doc7,doc7` | 0.1452 | `doc7,doc7,doc7` | 0.6298 | 1.0000 / 1.0000 / 1.0000 |
+| `Q09` | Zoneamento unifamiliar e resistência NIMBY | `doc2,doc3` | `doc3,doc3,doc2` | 0.1843 | `doc2,doc2,doc2` | 0.6584 | 1.0000 / 0.5000 / 1.0000 |
+| `Q10` | Papel de Stanford na origem do Vale do Silício | `doc1,doc5` | `doc5,doc5,doc1` | 0.1915 | `doc5,doc5,doc1` | 0.7377 | 1.0000 / 1.0000 / 1.0000 |
+| `PT01` | Menor unidade censitária nos EUA e população (PT) | `doc4` | `-` | 0.0000 | `doc4,doc4,doc1` | 0.5904 | 1.0000 / 1.0000 / 0.6667 |
+| `PT02` | Falta de moradias CA, CEQA e oposição local (PT) | `doc2` | `doc2,doc2,doc2` | 0.1645 | `doc2,doc2,doc2` | 0.6465 | 1.0000 / 1.0000 / 1.0000 |
+| `PT03` | Produto estadual bruto 2025 e maior empregador (PT) | `doc5` | `doc1,doc1,doc2` | 0.1121 | `doc5,doc1,doc1` | 0.6825 | 1.0000 / 1.0000 / 0.3333 |
+| `PT04` | Componentes do direito à moradia adequada (PT) | `doc6` | `-` | 0.0000 | `doc6,doc6,doc6` | 0.6811 | 1.0000 / 1.0000 / 1.0000 |
+| `PT05` | Rios do Vale Central e montanha mais alta (PT) | `doc1` | `-` | 0.0000 | `doc1,doc1,doc7` | 0.5579 | 1.0000 / 1.0000 / 0.6667 |
+| `PT06` | Zoneamento restritivo e comparação entre países (PT) | `doc2,doc3` | `doc7` | 0.1037 | `doc2,doc2,doc2` | 0.5762 | 1.0000 / 0.5000 / 1.0000 |
+
+Consultas fora do domínio (todas com `Abstained = Yes` em ambos os modelos):
+- `OOD01` (*síntese química de aspirina / "organic lab"*): score bruto `0.0973` no TF-IDF e `0.3520` no `bge-m3`.
+- `OOD02` (*self-attention de Transformers*): score bruto `0.0462` no TF-IDF e `0.3985` no `bge-m3`.
+- `OOD03` (*receita de pastel de nata*): score bruto `0.0515` no TF-IDF e `0.3597` no `bge-m3`.
+
+**Discussão — Busca Lexical (TF-IDF) vs. Similaridade Semântica (`bge-m3`):**
+1. **Vocabulário exato vs. paráfrase/*cross-lingual*:** nas consultas em inglês com termos literais raros (`FIPS`, `CEQA`, `Hilber and Schoni`), o TF-IDF alcançou precisão superior (`0.9000` vs. `0.8333`) e recall máximo (`1.0000` vs. `0.9500`) porque coincide palavras exatas de alto IDF. Contudo, ao receber perguntas em **português** sobre documentos em **inglês**, o TF-IDF colapsou para **`PT Hit@3 = 0.1667`** (zerando `PT01`, `PT04`, `PT05` e errando `PT03`/`PT06`), enquanto o `bge-m3` manteve **`PT Hit@3 = 1.0000`** (`Recall@3 = 0.9167`) por projetar significados multilíngues no mesmo espaço vetorial denso de 1.024 dimensões.
+2. **Ambiguidade lexical e margem de abstenção:** no TF-IDF, a palavra `"organic"` de `OOD01` (*"organic lab"*) produziu falso sinal lexical de **`0.0973`** contra `doc7` (*"organic restaurants" / "organic matter"*), deixando uma margem apertada até os scores em domínio (ponto mínimo `0.1152` no 3º lugar de `Q09` e `0.1452` no topo de `Q08`), exigindo corte em `min_score=0.10`. Já no `bge-m3`, o menor `TopScore` em domínio (`0.5579` em `PT05`) manteve folga de **`+0.1594`** sobre o maior ruído OOD (`0.3985` em `OOD02`), permitindo um corte robusto em `min_score=0.45`.
+3. **Dispersão semântica em tópicos próximos:** em contrapartida, o `bge-m3` concentrou todo o Top-3 de `Q09`/`PT06` em `doc2` (reduzindo `Recall@3` para `0.5000` quando esperávamos `doc2` e `doc3`) e trouxe chunks gerais de economia de `doc1`/`doc5` juntos, mostrando que busca híbrida (lexical + densa) ou re-ranqueamento seria uma evolução natural.
+
+---
+
+### 4.3 Contrato das ferramentas e políticas de erro (`agente/tools.py`)
+A classe `ToolRegistry` mantém uma lista de permissão estritamente fechada (*allowlist*), bloqueando qualquer execução de Python arbitrário (`eval`/`exec`), comandos de shell ou consultas livres a banco de dados (`UNKNOWN_OR_FORBIDDEN_TOOL`):
+
+| Ferramenta | Parâmetros e tipos | Validações aplicadas | Retorno | Política de erro |
+| :--- | :--- | :--- | :--- | :--- |
+| `search_knowledge_base` | `query` (`string`, obrigatório); `top_k` (`integer`, opcional, padrão `3`) | `3 <= len(query) <= 500`; `1 <= top_k <= 10` (rejeita `bool`); `additionalProperties: false` | Chunks ranqueados, `score`, `doc_id`, URLs e `sufficient_evidence` | Rejeita payload/tipo inválido com `INVALID_TYPE`, `MISSING_ARGUMENTS`, `OUT_OF_RANGE` ou `UNEXPECTED_ARGUMENTS`; busca sem acertos retorna `ok=True` e `sufficient_evidence=False` |
+| `predict_california_housing_price` | 8 `number` obrigatórios (`MedInc`, `HouseAge`, `AveRooms`, `AveBedrms`, `Population`, `AveOccup`, `Latitude`, `Longitude`) | Todos os 8 campos presentes, `additionalProperties: false`, rejeita `bool`/`str`/`NaN`/`Inf`, aplica limites do Censo da Califórnia (1990) e exige `AveBedrms <= AveRooms` | `predicted_med_house_val` (em US$ 100k), `predicted_usd_1990_estimate`, `validated_inputs` e *caveats* de 1990/agregação | Rejeita sem extrapolar com `MISSING_ARGUMENTS`, `UNEXPECTED_ARGUMENTS`, `INVALID_TYPE`, `NON_FINITE_NUMBER`, `OUT_OF_RANGE`, `INCONSISTENT_FEATURES` ou `RESOURCE_UNAVAILABLE` |
+| `list_knowledge_sources` | Nenhum (`{}`) | `additionalProperties: false` | Metadados das 7 fontes (`doc_id`, título, URL, licença, idioma) | Retorna `UNEXPECTED_ARGUMENTS` se receber chaves extras; leitura somente local |
+
+Limites numéricos documentados em `CALIFORNIA_FEATURE_SPECS` (envelopando os 20.640 registros reais do *dataset*): `MedInc [0.49, 15.01]`, `HouseAge [1.0, 52.0]`, `AveRooms [0.80, 142.0]`, `AveBedrms [0.30, 35.0]`, `Population [3.0, 35700.0]`, `AveOccup [0.65, 1245.0]`, `Latitude [32.50, 42.00]` e `Longitude [-124.40, -114.30]`.
+
+Na execução de `.venv/bin/python -m agente.tools`:
+- **Sucessos:** amostra em San Francisco retornou `MedHouseVal=3.1938` (`~$319,380.50` em dólares de 1990); busca RAG com `bge-m3` retornou `matches=2 ['doc5(0.7259)', 'doc2(0.7240)']`; catálogo listou `7` fontes (`doc1`–`doc7`).
+- **Rejeições verificadas:** payload incompleto (`MISSING_ARGUMENTS`), `Latitude=-22.9` (`OUT_OF_RANGE`), `MedInc=True` (`INVALID_TYPE`), `Population=nan` (`NON_FINITE_NUMBER`), `AveBedrms=4.0 > AveRooms=3.0` (`INCONSISTENT_FEATURES`) e tentativa `execute_shell` (`UNKNOWN_OR_FORBIDDEN_TOOL`).
+
+---
+
+### 4.4 Execução ReAct observável, falhas e comparativo de LLMs locais
+O módulo `agente/react_agent.py` registra exclusivamente sinais observáveis em `ReActTraceStep` (**decisão do agente**, **ferramenta**, **argumentos**, **resultado estruturado**, **próxima decisão** e **latências**), sem fabricar cadeias internas ocultas.
+
+**Execução completa ao vivo (`gemma4:latest` + `bge-m3` + RandomForest Q2 via MCP, `python -m agente.react_agent`):**
+
+1. **Caso 1 — Consulta conceitual em português (`Status: ANSWERED`, `2 passos`, `104987.5 ms`):**
+   - `Passo 1`: `Decision=CALL_TOOL: search_knowledge_base` (`LLM=19309.7 ms`), argumentos `{"query": "por que faltam moradias na Califórnia"}` $\rightarrow$ `Outcome: ok=True, sufficient_evidence=True, matches=3 ['doc2(0.6065)', 'doc2(0.6038)', 'doc2(0.6035)']` (`Tool=17079.8 ms`) $\rightarrow$ `Next: CONTINUE_REACT_LOOP`.
+   - `Passo 2`: `Decision=FINAL_ANSWER` (`LLM=68597.6 ms`) $\rightarrow$ `Next: DONE`. Respondeu em português explicando crescimento de empregos vs. licenças na Bay Area (400.000 vs. 60.000 entre 2012 e 2017), zoneamento unifamiliar, alto custo da terra, oposição NIMBY e abuso de leis ambientais, citando `[doc2, Wikipedia - California housing shortage]`.
+2. **Caso 2 — Previsão numérica explícita (`Status: ANSWERED`, `2 passos`, `26498.5 ms`):**
+   - `Passo 1`: `Decision=CALL_TOOL: predict_california_housing_price` (`LLM=10011.0 ms`), argumentos com as 8 features da amostra em San Francisco $\rightarrow$ `Outcome: ok=True, predicted_med_house_val=3.1938 (~$319,380.50 1990 USD)` (`Tool=1026.9 ms`) $\rightarrow$ `Next: CONTINUE_REACT_LOOP`.
+   - `Passo 2`: `Decision=FINAL_ANSWER` (`LLM=15460.2 ms`) $\rightarrow$ informou **$319,380.50** destacando os dois avisos (estimativa agregada por *block group* e dados do Censo de 1990 sem ajuste de inflação).
+3. **Caso 3 — Pergunta fora do domínio (*aspirina*, `Status: ABSTAINED`, `1 passo`, `5728.5 ms`):**
+   - `Passo 1`: `Decision=ABSTAIN_NO_EVIDENCE` (`LLM=5728.4 ms`) $\rightarrow$ recusou explicitamente responder receitas químicas por estar fora do escopo do domínio.
+4. **Caso 4 — Argumentos fora dos limites (*Rio de Janeiro*: `Latitude=-22.90, Longitude=-43.17`, `Status: ERROR_HANDLED`, `2 passos`, `14581.6 ms`):**
+   - `Passo 1`: `Decision=CALL_TOOL: predict_california_housing_price` (`LLM=8750.6 ms`) $\rightarrow$ `Outcome: ok=False -> ERROR [OUT_OF_RANGE]: Feature 'Latitude'=-22.9 is outside documented bounds [32.5, 42.0] (degrees north).` (`Tool=0.1 ms`) $\rightarrow$ `Next: HANDLE_TOOL_ERROR`.
+   - `Passo 2`: `Decision=REPORT_TOOL_ERROR` (`LLM=5830.6 ms`) $\rightarrow$ comunicou o erro de limites documentados sem extrapolar nenhuma previsão.
+
+**Como falhas, respostas vazias e argumentos inválidos afetam o fluxo:**
+- **Ferramenta com falha ou bloqueada (`ok=False`):** o `MCPServer` retorna `isError=True` e `structuredContent.error`, levando o agente à transição `HANDLE_TOOL_ERROR` $\rightarrow$ `REPORT_TOOL_ERROR`; a falha é registrada em `Observed Errors` e impede qualquer síntese numérica inventada. O loop também é protegido por `max_steps=5`.
+- **Resposta vazia do RAG (`sufficient_evidence=False`):** direciona o fluxo para `HANDLE_EMPTY_RETRIEVAL` $\rightarrow$ `ABSTAIN_NO_EVIDENCE`, acionando a trava determinística do *harness* para recusar a resposta caso o LLM tente prosseguir sem evidência.
+- **Argumentos inválidos / tentativa de resposta sem ferramentas:** erros de esquema rejeitam a chamada antes do modelo de ML rodar (`MISSING_ARGUMENTS` no Caso 3 offline; `OUT_OF_RANGE` no Caso 4 ao vivo). Adicionalmente, se o LLM tentar responder a uma pergunta substantiva sem chamar ferramentas e sem se abster (como ocorreu no teste com modelos menores), o portão determinístico **`HARNESS_ENFORCE_RAG_CHECK`** intercepta a saída, consulta `search_knowledge_base` via MCP e bloqueia respostas fora do domínio (`BLOCK_UNGROUNDED_ANSWER`, validado no Cenário 4 *mock* em `8.2 ms` e no `qwen2.5:3b` ao vivo em `13.6s`).
+
+**Comparativo empírico de modelos locais no Ollama (justificativa do *harness* e do modelo padrão):**
+
+| Modelo local | Caso 1 (RAG PT) | Caso 2 (ML 8 features) | Caso 3 (Aspirina OOD) | Caso 4 (`Latitude=-22.9`) |
+| :--- | :--- | :--- | :--- | :--- |
+| `qwen2.5:1.5b` | Citou apenas nomes das fontes sem explicação (`33.8s`) | Extraiu as 8 features, mas trocou a unidade para *"3.1938 milhões"* (`19.5s`) | Sem o portão no código, alucinou receita de aspirina (`20.7s`) | Rejeitou `OUT_OF_RANGE` corretamente via MCP (`14.1s`) |
+| `qwen2.5:3b` | Buscou query curta e atribuiu escassez à Corrida do Ouro de 1848 em `doc5` (`41.0s`) | Omitiu `AveOccup=2.7`, falhando em `MISSING_ARGUMENTS` (`8.1s`) | Interceptado por `HARNESS_ENFORCE_RAG_CHECK` $\rightarrow$ `ABSTAINED` (`13.6s`) | Omitiu `AveOccup=2.7` antes de validar latitude (`17.5s`) |
+| `gemma4:latest` *(padrão)* | Respondeu completo em PT com fatos reais de `doc2` (`105.0s`) | Extraiu todas as 8 features, converteu `$319,380.50` e citou caveats (`26.5s`) | Abstenção imediata correta (`5.7s`) | Rejeitou `OUT_OF_RANGE` via MCP (`14.6s`) |
+
+Os dados demonstram que instruções no *prompt* não bastam para modelos menores (`1.5B`–`3B`), tornando o **portão determinístico no *harness*** essencial para segurança, enquanto o **`gemma4:latest`** apresentou a maior confiabilidade na extração de múltiplos argumentos e na síntese fiel em português.
+
+---
+
+### 4.5 Exposição via Model Context Protocol (MCP) (`agente/mcp.py`)
+A arquitetura separa explicitamente os três papéis do protocolo JSON-RPC 2.0 (`protocolVersion: "2024-11-05"`):
+- **Host (`MCPHostSession` / `CaliforniaAgentHost`):** gerencia o ciclo ReAct (`ReActAgent`), políticas de segurança e o ciclo de vida do cliente MCP.
+- **MCP Client (`MCPClient` sobre `InProcessMCPTransport`):** negocia `initialize`, descobre esquemas com `tools/list` e despacha chamadas `tools/call` mantendo o histórico serializado de requisições/respostas.
+- **MCP Server (`MCPServer`, `california-housing-mcp v1.0.0`):** expõe o `ToolRegistry` apenas via endpoints JSON-RPC (`initialize`, `tools/list`, `tools/call`), suportando transporte em memória e servidor `--stdio` (`serve_stdio`).
+
+**Metadados reais capturados em `tools/list` (`.venv/bin/python -m agente.mcp`):**
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 2,
+  "method": "tools/list",
+  "params": {}
+}
+```
+
+Trecho da resposta para `predict_california_housing_price`:
+
+```json
+{
+  "tools": [
+    {
+      "name": "predict_california_housing_price",
+      "description": "Predict median house value ($100,000 units, 1990 Census scale) for a California census block group using the trained Q2 RandomForest regressor.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["MedInc", "HouseAge", "AveRooms", "AveBedrms", "Population", "AveOccup", "Latitude", "Longitude"],
+        "properties": {
+          "MedInc": { "type": "number", "minimum": 0.49, "maximum": 15.01 },
+          "HouseAge": { "type": "number", "minimum": 1.0, "maximum": 52.0 },
+          "AveRooms": { "type": "number", "minimum": 0.8, "maximum": 142.0 },
+          "AveBedrms": { "type": "number", "minimum": 0.3, "maximum": 35.0 },
+          "Population": { "type": "number", "minimum": 3.0, "maximum": 35700.0 },
+          "AveOccup": { "type": "number", "minimum": 0.65, "maximum": 1245.0 },
+          "Latitude": { "type": "number", "minimum": 32.5, "maximum": 42.0 },
+          "Longitude": { "type": "number", "minimum": -124.4, "maximum": -114.3 }
+        }
+      }
+    }
+  ]
+}
+```
+
+**Chamada real `tools/call` válida (`isError: false`) e rejeitada (`isError: true`):**
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 3,
+  "method": "tools/call",
+  "params": {
+    "name": "predict_california_housing_price",
+    "arguments": {
+      "MedInc": 5.2, "HouseAge": 28.0, "AveRooms": 6.1, "AveBedrms": 1.1,
+      "Population": 1150.0, "AveOccup": 2.7, "Latitude": 37.77, "Longitude": -122.42
+    }
+  }
+}
+```
+
+Resposta válida (`id: 3`, resumindo apenas `structuredContent` idêntico ao bloco `content[0].text`):
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 3,
+  "result": {
+    "structuredContent": {
+      "ok": true,
+      "tool": "predict_california_housing_price",
+      "result": {
+        "predicted_med_house_val": 3.1938,
+        "predicted_usd_1990_estimate": 319380.5,
+        "model_type": "RandomForestRegressor",
+        "caveats": [
+          "Aggregate census block-group estimate, not an individual property appraisal.",
+          "Trained on 1990 US Census data; prices are not adjusted for current inflation."
+        ]
+      },
+      "error": null
+    },
+    "isError": false
+  }
+}
+```
+
+Chamada inválida (`id: 4`, omitindo 6 variáveis e enviando `Latitude: 10.0`) retornando `isError: true`:
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 4,
+  "result": {
+    "structuredContent": {
+      "ok": false,
+      "tool": "predict_california_housing_price",
+      "result": null,
+      "error": {
+        "code": "MISSING_ARGUMENTS",
+        "message": "Missing required feature(s): HouseAge, AveRooms, AveBedrms, Population, AveOccup, Longitude.",
+        "details": {
+          "missing": ["HouseAge", "AveRooms", "AveBedrms", "Population", "AveOccup", "Longitude"]
+        }
+      }
+    },
+    "isError": true
+  }
+}
+```
 
 ---
 
