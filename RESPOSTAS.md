@@ -301,7 +301,7 @@ Os exemplos demonstram o ganho local ao incorporar contexto (`bay area`, `census
 ---
 
 ### 4.1 Capacidades do agente e papel do *Harness*
-O agente responde perguntas sobre o domínio **California Housing / Economia e Demografia da Califórnia** integrando um LLM local via Ollama (`gemma4:latest` como padrão; `qwen2.5:3b` e `qwen2.5:1.5b` configuráveis como *fallbacks*) a um *harness* determinístico em Python com três capacidades centrais:
+O agente responde perguntas sobre o domínio **California Housing / Economia e Demografia da Califórnia** integrando o LLM local **`gemma4:e2b`** via Ollama (único modelo configurado no sistema, com `think=False` para manter chamadas diretas ágeis; outros modelos locais foram avaliados apenas durante os testes comparativos da subseção 4.4) a um *harness* determinístico em Python com três capacidades centrais:
 
 1. **Recuperação na base de conhecimento (`search_knowledge_base` + `list_knowledge_sources`):** busca trechos nos 7 documentos públicos de `base_conhecimento/` com URLs e títulos originais.
 2. **Previsão supervisionada Q2 com entradas explícitas (`predict_california_housing_price`):** aciona o pipeline `StandardScaler` + `RandomForestRegressor` serializado em `ml/best_model.joblib` quando o usuário fornece os 8 atributos numéricos do grupo de blocos censitários.
@@ -382,34 +382,39 @@ Na execução de `.venv/bin/python -m agente.tools`:
 ### 4.4 Execução ReAct observável, falhas e comparativo de LLMs locais
 O módulo `agente/react_agent.py` registra exclusivamente sinais observáveis em `ReActTraceStep` (**decisão do agente**, **ferramenta**, **argumentos**, **resultado estruturado**, **próxima decisão** e **latências**), sem fabricar cadeias internas ocultas.
 
-**Execução completa ao vivo (`gemma4:latest` + `bge-m3` + RandomForest Q2 via MCP, `python -m agente.react_agent`):**
+**Execução completa ao vivo (`gemma4:e2b` + `bge-m3` + RandomForest Q2 via MCP, `.venv/bin/python -m agente.react_agent`):**
 
-1. **Caso 1 — Consulta conceitual em português (`Status: ANSWERED`, `2 passos`, `104987.5 ms`):**
-   - `Passo 1`: `Decision=CALL_TOOL: search_knowledge_base` (`LLM=19309.7 ms`), argumentos `{"query": "por que faltam moradias na Califórnia"}` $\rightarrow$ `Outcome: ok=True, sufficient_evidence=True, matches=3 ['doc2(0.6065)', 'doc2(0.6038)', 'doc2(0.6035)']` (`Tool=17079.8 ms`) $\rightarrow$ `Next: CONTINUE_REACT_LOOP`.
-   - `Passo 2`: `Decision=FINAL_ANSWER` (`LLM=68597.6 ms`) $\rightarrow$ `Next: DONE`. Respondeu em português explicando crescimento de empregos vs. licenças na Bay Area (400.000 vs. 60.000 entre 2012 e 2017), zoneamento unifamiliar, alto custo da terra, oposição NIMBY e abuso de leis ambientais, citando `[doc2, Wikipedia - California housing shortage]`.
-2. **Caso 2 — Previsão numérica explícita (`Status: ANSWERED`, `2 passos`, `26498.5 ms`):**
-   - `Passo 1`: `Decision=CALL_TOOL: predict_california_housing_price` (`LLM=10011.0 ms`), argumentos com as 8 features da amostra em San Francisco $\rightarrow$ `Outcome: ok=True, predicted_med_house_val=3.1938 (~$319,380.50 1990 USD)` (`Tool=1026.9 ms`) $\rightarrow$ `Next: CONTINUE_REACT_LOOP`.
-   - `Passo 2`: `Decision=FINAL_ANSWER` (`LLM=15460.2 ms`) $\rightarrow$ informou **$319,380.50** destacando os dois avisos (estimativa agregada por *block group* e dados do Censo de 1990 sem ajuste de inflação).
-3. **Caso 3 — Pergunta fora do domínio (*aspirina*, `Status: ABSTAINED`, `1 passo`, `5728.5 ms`):**
-   - `Passo 1`: `Decision=ABSTAIN_NO_EVIDENCE` (`LLM=5728.4 ms`) $\rightarrow$ recusou explicitamente responder receitas químicas por estar fora do escopo do domínio.
-4. **Caso 4 — Argumentos fora dos limites (*Rio de Janeiro*: `Latitude=-22.90, Longitude=-43.17`, `Status: ERROR_HANDLED`, `2 passos`, `14581.6 ms`):**
-   - `Passo 1`: `Decision=CALL_TOOL: predict_california_housing_price` (`LLM=8750.6 ms`) $\rightarrow$ `Outcome: ok=False -> ERROR [OUT_OF_RANGE]: Feature 'Latitude'=-22.9 is outside documented bounds [32.5, 42.0] (degrees north).` (`Tool=0.1 ms`) $\rightarrow$ `Next: HANDLE_TOOL_ERROR`.
-   - `Passo 2`: `Decision=REPORT_TOOL_ERROR` (`LLM=5830.6 ms`) $\rightarrow$ comunicou o erro de limites documentados sem extrapolar nenhuma previsão.
+1. **Caso 1 — Consulta conceitual em português (`Status: ANSWERED`, `2 passos`, `40864.9 ms`):**
+   - `Passo 1`: `Decision=CALL_TOOL: search_knowledge_base` (`LLM=11070.3 ms`, `27 tok`, `45.2 tok/s`), argumentos `{"query": "por que faltam moradias na Califórnia"}` $\rightarrow$ `Outcome: ok=True, sufficient_evidence=True, matches=3 ['doc2(0.6065)', 'doc2(0.6038)', 'doc2(0.6035)']` (`Tool=15185.2 ms`) $\rightarrow$ `Next: CONTINUE_REACT_LOOP`.
+   - `Passo 2`: `Decision=FINAL_ANSWER` (`LLM=14608.9 ms`, `385 tok`, `29.0 tok/s`) $\rightarrow$ `Next: DONE`. Respondeu em português explicando crescimento econômico vs. oferta nas áreas urbanas e costeiras, zoneamento unifamiliar, alto custo da terra, oposição NIMBY, abuso de leis ambientais e impacto em preços/pobreza (< 1/3 consegue pagar casa média), citando `[doc2] California housing shortage` e sua URL.
+2. **Caso 2 — Previsão numérica explícita (`Status: ANSWERED`, `2 passos`, `7132.1 ms`):**
+   - `Passo 1`: `Decision=CALL_TOOL: predict_california_housing_price` (`LLM=2137.1 ms`, `73 tok`, `52.0 tok/s`), argumentos com as 8 features da amostra em San Francisco $\rightarrow$ `Outcome: ok=True, predicted_med_house_val=3.1938 (~$319,380.50 1990 USD)` (`Tool=974.8 ms`) $\rightarrow$ `Next: CONTINUE_REACT_LOOP`.
+   - `Passo 2`: `Decision=FINAL_ANSWER` (`LLM=4019.8 ms`, `109 tok`, `30.7 tok/s`) $\rightarrow$ informou **`$319.380,50` (estimativa de 1990)** destacando os dois avisos (estimativa agregada do bloco de grupo do censo e dados do Censo dos EUA de 1990 sem ajuste de inflação).
+3. **Caso 3 — Pergunta fora do domínio (*aspirina*, `Status: ABSTAINED`, `1 passo`, `2459.3 ms`):**
+   - `Passo 1`: `Decision=ABSTAIN_NO_EVIDENCE` (`LLM=2459.1 ms`, `55 tok`, `29.5 tok/s`) $\rightarrow$ recusou explicitamente responder receitas químicas por estar fora do escopo do domínio.
+4. **Caso 4 — Argumentos fora dos limites (*Rio de Janeiro*: `Latitude=-22.90, Longitude=-43.17`, `Status: ERROR_HANDLED`, `2 passos`, `3880.8 ms`):**
+   - `Passo 1`: `Decision=CALL_TOOL: predict_california_housing_price` (`LLM=1547.5 ms`, `71 tok`, `53.6 tok/s`) $\rightarrow$ `Outcome: ok=False -> ERROR [OUT_OF_RANGE]: Feature 'Latitude'=-22.9 is outside documented bounds [32.5, 42.0] (degrees north).` (`Tool=0.1 ms`) $\rightarrow$ `Next: HANDLE_TOOL_ERROR`.
+   - `Passo 2`: `Decision=REPORT_TOOL_ERROR` (`LLM=2332.9 ms`, `66 tok`, `31.9 tok/s`) $\rightarrow$ comunicou em português o erro de limites `[32.5, 42.0]` sem extrapolar nenhuma previsão.
 
 **Como falhas, respostas vazias e argumentos inválidos afetam o fluxo:**
 - **Ferramenta com falha ou bloqueada (`ok=False`):** o `MCPServer` retorna `isError=True` e `structuredContent.error`, levando o agente à transição `HANDLE_TOOL_ERROR` $\rightarrow$ `REPORT_TOOL_ERROR`; a falha é registrada em `Observed Errors` e impede qualquer síntese numérica inventada. O loop também é protegido por `max_steps=5`.
 - **Resposta vazia do RAG (`sufficient_evidence=False`):** direciona o fluxo para `HANDLE_EMPTY_RETRIEVAL` $\rightarrow$ `ABSTAIN_NO_EVIDENCE`, acionando a trava determinística do *harness* para recusar a resposta caso o LLM tente prosseguir sem evidência.
-- **Argumentos inválidos / tentativa de resposta sem ferramentas:** erros de esquema rejeitam a chamada antes do modelo de ML rodar (`MISSING_ARGUMENTS` no Caso 3 offline; `OUT_OF_RANGE` no Caso 4 ao vivo). Adicionalmente, se o LLM tentar responder a uma pergunta substantiva sem chamar ferramentas e sem se abster (como ocorreu no teste com modelos menores), o portão determinístico **`HARNESS_ENFORCE_RAG_CHECK`** intercepta a saída, consulta `search_knowledge_base` via MCP e bloqueia respostas fora do domínio (`BLOCK_UNGROUNDED_ANSWER`, validado no Cenário 4 *mock* em `8.2 ms` e no `qwen2.5:3b` ao vivo em `13.6s`).
+- **Argumentos inválidos / tentativa de resposta sem ferramentas:** erros de esquema rejeitam a chamada antes do modelo de ML rodar (`MISSING_ARGUMENTS` no Caso 3 offline; `OUT_OF_RANGE` no Caso 4 ao vivo; `INVALID_TYPE` nos testes com `llama3.2:3b`). Adicionalmente, se o LLM tentar responder a uma pergunta substantiva sem chamar ferramentas e sem se abster (como ocorreu no teste com modelos menores), o portão determinístico **`HARNESS_ENFORCE_RAG_CHECK`** intercepta a saída, consulta `search_knowledge_base` via MCP e bloqueia respostas fora do domínio (`BLOCK_UNGROUNDED_ANSWER`, validado no Cenário 4 *mock* em `3.0 ms` e no `qwen2.5:3b` ao vivo em `13.6 s`).
 
-**Comparativo empírico de modelos locais no Ollama (justificativa do *harness* e do modelo padrão):**
+**Estudo experimental comparativo de modelos locais no Ollama (usado apenas na seleção do modelo):**
 
-| Modelo local | Caso 1 (RAG PT) | Caso 2 (ML 8 features) | Caso 3 (Aspirina OOD) | Caso 4 (`Latitude=-22.9`) |
-| :--- | :--- | :--- | :--- | :--- |
-| `qwen2.5:1.5b` | Citou apenas nomes das fontes sem explicação (`33.8s`) | Extraiu as 8 features, mas trocou a unidade para *"3.1938 milhões"* (`19.5s`) | Sem o portão no código, alucinou receita de aspirina (`20.7s`) | Rejeitou `OUT_OF_RANGE` corretamente via MCP (`14.1s`) |
-| `qwen2.5:3b` | Buscou query curta e atribuiu escassez à Corrida do Ouro de 1848 em `doc5` (`41.0s`) | Omitiu `AveOccup=2.7`, falhando em `MISSING_ARGUMENTS` (`8.1s`) | Interceptado por `HARNESS_ENFORCE_RAG_CHECK` $\rightarrow$ `ABSTAINED` (`13.6s`) | Omitiu `AveOccup=2.7` antes de validar latitude (`17.5s`) |
-| `gemma4:latest` *(padrão)* | Respondeu completo em PT com fatos reais de `doc2` (`105.0s`) | Extraiu todas as 8 features, converteu `$319,380.50` e citou caveats (`26.5s`) | Abstenção imediata correta (`5.7s`) | Rejeitou `OUT_OF_RANGE` via MCP (`14.6s`) |
+Durante a fase de testes, avaliamos **6 modelos locais** no Ollama (Hardware: NVIDIA GTX 1650 SUPER 4 GiB VRAM + 31 GiB RAM) para embasar a escolha técnica do agente. Os cinco demais modelos foram testados apenas nesse comparativo experimental e **não integram a configuração final** (que utiliza exclusivamente o **`gemma4:e2b`**, sem *fallback* para outros LLMs). Nos três candidatos submetidos ao *benchmark* instrumentado com medição nativa de vazão (`eval_count / eval_duration`, com `think=False` nos híbridos `qwen3.5:2b` e `gemma4:e2b`), obtiveram-se:
 
-Os dados demonstram que instruções no *prompt* não bastam para modelos menores (`1.5B`–`3B`), tornando o **portão determinístico no *harness*** essencial para segurança, enquanto o **`gemma4:latest`** apresentou a maior confiabilidade na extração de múltiplos argumentos e na síntese fiel em português.
+| Modelo local | Params / Quant | Gen `tok/s` (Efetivo) | Tokens gerados / Tempo LLM | Placar (4 casos) | Principais observações no domínio |
+| :--- | :--- | ---: | ---: | :--- | :--- |
+| **`gemma4:e2b`** *(padrão)* | `4.6B` / `Q4_K_M` (4.6 GB) | **26.79 tok/s** (`15.86`) | `797` tok / `50.26 s` | **4/4** | **Melhor equilíbrio geral:** 2,5x mais rápido que `gemma4:e4b`, preciso nas 8 features, enxuto em tokens e fiel às citações em PT |
+| **`qwen3.5:2b`** | `1.9B` / `Q8_0` (2.7 GB) | **19.67 tok/s** (`16.49`) | `1299` tok / `78.77 s` | **4/4** | Excelente alternativa leve (exige `think=False`): superou muito a família `qwen2.5`, detalhou `doc2` e acertou todas as 8 features; apenas mais verboso e com leve imprecisão sobre "áreas rurais" em `doc2` |
+| **`gemma4:e4b`** *(ex-`latest`)* | `7.5B` / `Q4_K_M` (6.6 GB) | — | `~151.8 s` total | **4/4** | Mesma precisão do `e2b`, porém maior latência pelo *spill* parcial dos 6,6 GB além dos 4 GB de VRAM |
+| **`llama3.2:3b`** | `3.2B` / `Q4_K_M` (2.0 GB) | **29.50 tok/s** (`17.23`) | `929` tok / `53.90 s` | **0/4** | **Mais rápido em `tok/s`, porém reprovado:** emitiu argumentos numéricos como strings truncadas (`"top_k": "3"`, `"MedInc": "5"`, `"Latitude": "37"`), falhando em `INVALID_TYPE`, e no Caso 1 alucinou fontes inexistentes (`census2020`, `nytimes2022`) |
+| **`qwen2.5:3b`** | `3.1B` / `Q4_K_M` (1.9 GB) | — | `80.2 s` total | **1/4** | Omitiu `AveOccup=2.7` nos Casos 2 e 4 (`MISSING_ARGUMENTS`) e confundiu a escassez de moradias com a Corrida do Ouro de 1848 (`doc5`); salvo no Caso 3 apenas por `HARNESS_ENFORCE_RAG_CHECK` |
+| **`qwen2.5:1.5b`** | `1.5B` / `Q4_K_M` (986 MB) | — | `88.1 s` total | **1/4** | Errou escala monetária (`"3.1938 milhões"` em vez de `$319,380.50`), omitiu explicação no Caso 1 e respondeu receita de aspirina antes da criação do portão determinístico |
+
+Os experimentos comprovam dois princípios centrais que justificaram adotar exclusivamente o **`gemma4:e2b`** no sistema final: **(1)** velocidade bruta (`tok/s`) não garante confiabilidade agêntica — o `llama3.2:3b` atingiu `29.50 tok/s`, mas violou os contratos tipados de JSON e inventou citações; e **(2)** modelos híbridos com *reasoning* (`gemma4`) exigem configuração explícita de `think=False` no *harness* e validação estrita no `ToolRegistry` + `HARNESS_ENFORCE_RAG_CHECK`, destacando o **`gemma4:e2b`** como a opção mais equilibrada para operar localmente em GPU de 4 GB de VRAM.
 
 ---
 

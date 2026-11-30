@@ -16,8 +16,7 @@ from dotenv import load_dotenv
 from agente.rag import DEFAULT_OLLAMA_BASE_URL, is_ollama_available
 
 
-DEFAULT_CHAT_MODEL = "gemma4:latest"
-FALLBACK_CHAT_MODELS: tuple[str, ...] = ("qwen2.5:3b", "qwen2.5:1.5b")
+DEFAULT_CHAT_MODEL = "gemma4:e2b"
 
 
 @dataclass(frozen=True)
@@ -39,6 +38,10 @@ class LLMResponse:
     latency_ms: float
     model: str
     finish_reason: str = "stop"
+    prompt_tokens: int = 0
+    eval_tokens: int = 0
+    eval_duration_ns: int = 0
+    tokens_per_sec: float = 0.0
 
 
 class LLMClient(Protocol):
@@ -94,7 +97,7 @@ class OllamaChatClient:
         self.model = model
         self.base_url = base_url.rstrip("/")
         self.temperature = temperature
-        # Disable hidden thinking on Gemma 4 unless explicitly requested to keep tool turns fast.
+        # Disable hidden thinking on Gemma 4 by default so tool-calling turns stay fast on 4 GB VRAM.
         self.think = False if (think is None and "gemma4" in model.lower()) else think
         self.timeout = timeout
 
@@ -131,6 +134,11 @@ class OllamaChatClient:
         try:
             with urllib.request.urlopen(req, timeout=self.timeout) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            detail = exc.read().decode("utf-8", errors="ignore").strip()
+            raise ConnectionError(
+                f"Ollama HTTP {exc.code} for model '{self.model}': {detail or exc.reason}"
+            ) from exc
         except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, OSError) as exc:
             raise ConnectionError(
                 f"Failed to call Ollama /api/chat at {self.base_url} with model '{self.model}': {exc}"
@@ -143,6 +151,14 @@ class OllamaChatClient:
         content = str(message.get("content") or "").strip()
         tool_calls = _parse_tool_calls(message.get("tool_calls"))
         finish_reason = "tool_calls" if tool_calls else str(data.get("done_reason") or "stop")
+        prompt_tokens = int(data.get("prompt_eval_count") or 0)
+        eval_tokens = int(data.get("eval_count") or 0)
+        eval_duration_ns = int(data.get("eval_duration") or 0)
+        tokens_per_sec = (
+            round(eval_tokens / (eval_duration_ns / 1e9), 2)
+            if eval_duration_ns > 0 and eval_tokens > 0
+            else 0.0
+        )
         return LLMResponse(
             content=content,
             tool_calls=tool_calls,
@@ -150,6 +166,10 @@ class OllamaChatClient:
             latency_ms=latency_ms,
             model=self.model,
             finish_reason=finish_reason,
+            prompt_tokens=prompt_tokens,
+            eval_tokens=eval_tokens,
+            eval_duration_ns=eval_duration_ns,
+            tokens_per_sec=tokens_per_sec,
         )
 
 
@@ -222,19 +242,15 @@ def resolve_local_chat_client(
     base_url: str | None = None,
     temperature: float = 0.0,
 ) -> OllamaChatClient | None:
-    """Resolve an available local Ollama chat model from .env or fallback priority."""
+    """Resolve the configured local Ollama chat model (default: gemma4:e2b)."""
     load_dotenv(override=False)
     resolved_url = (base_url or os.getenv("OLLAMA_BASE_URL", DEFAULT_OLLAMA_BASE_URL)).strip()
-    env_model = (model or os.getenv("LLM_MODEL", "")).strip()
+    target_model = (model or os.getenv("LLM_MODEL") or DEFAULT_CHAT_MODEL).strip()
 
-    candidates = (
-        [env_model] if env_model else [DEFAULT_CHAT_MODEL, *FALLBACK_CHAT_MODELS]
-    )
-    for candidate in candidates:
-        if candidate and is_ollama_available(base_url=resolved_url, model=candidate):
-            return OllamaChatClient(
-                model=candidate,
-                base_url=resolved_url,
-                temperature=temperature,
-            )
+    if target_model and is_ollama_available(base_url=resolved_url, model=target_model):
+        return OllamaChatClient(
+            model=target_model,
+            base_url=resolved_url,
+            temperature=temperature,
+        )
     return None

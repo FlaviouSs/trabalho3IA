@@ -30,7 +30,8 @@ REACT_SYSTEM_PROMPT = (
     "Follow these strict tool and synthesis rules:\n"
     "1. For conceptual or factual questions (or to verify whether a topic is covered), ALWAYS call "
     "'search_knowledge_base' first. Synthesize a complete, factual answer explaining the retrieved "
-    "evidence and cite sources explicitly as [doc_id] (Title, URL).\n"
+    "evidence and cite the exact retrieved document IDs (for example [doc2] with Title and URL). "
+    "Only cite documents when 'search_knowledge_base' was called; never output literal placeholders like '[doc_id]'.\n"
     "2. For median house value predictions, ONLY call 'predict_california_housing_price' when all "
     "8 numeric features are provided by the user. NEVER invent missing values. Notice the unit is "
     "HUNDREDS OF THOUSANDS of USD (e.g., 3.1938 means $319,380.50, NOT $3.19 million). Always "
@@ -55,6 +56,8 @@ class ReActTraceStep:
     next_decision: str
     llm_latency_ms: float
     tool_latency_ms: float
+    llm_eval_tokens: int = 0
+    llm_tokens_per_sec: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -211,6 +214,8 @@ class ReActAgent:
                             next_decision=next_decision,
                             llm_latency_ms=llm_resp.latency_ms if tc_idx == 0 else 0.0,
                             tool_latency_ms=tool_latency_ms,
+                            llm_eval_tokens=llm_resp.eval_tokens if tc_idx == 0 else 0,
+                            llm_tokens_per_sec=llm_resp.tokens_per_sec if tc_idx == 0 else 0.0,
                         )
                     )
                     messages.append(
@@ -270,6 +275,8 @@ class ReActAgent:
                             next_decision="CONTINUE_REACT_LOOP",
                             llm_latency_ms=llm_resp.latency_ms,
                             tool_latency_ms=tool_latency_ms,
+                            llm_eval_tokens=llm_resp.eval_tokens,
+                            llm_tokens_per_sec=llm_resp.tokens_per_sec,
                         )
                     )
                     messages.append(
@@ -278,7 +285,8 @@ class ReActAgent:
                             "content": (
                                 "You must ground your answer in retrieved evidence. "
                                 f"Knowledge base search returned: {json.dumps(outcome)}. "
-                                "Answer the original question using ONLY these passages and cite [doc_id]."
+                                "Answer the original question using ONLY these passages and cite "
+                                "the retrieved document IDs (e.g. [doc2])."
                             ),
                         }
                     )
@@ -295,6 +303,8 @@ class ReActAgent:
                         next_decision="BLOCK_UNGROUNDED_ANSWER",
                         llm_latency_ms=llm_resp.latency_ms,
                         tool_latency_ms=tool_latency_ms,
+                        llm_eval_tokens=llm_resp.eval_tokens,
+                        llm_tokens_per_sec=llm_resp.tokens_per_sec,
                     )
                 )
                 return ReActResult(
@@ -345,6 +355,8 @@ class ReActAgent:
                     next_decision="DONE",
                     llm_latency_ms=llm_resp.latency_ms,
                     tool_latency_ms=0.0,
+                    llm_eval_tokens=llm_resp.eval_tokens,
+                    llm_tokens_per_sec=llm_resp.tokens_per_sec,
                 )
             )
             return ReActResult(
@@ -384,9 +396,14 @@ def format_react_trace(title: str, result: ReActResult) -> str:
         "Observable Trace:",
     ]
     for rec in result.steps:
+        tok_suffix = (
+            f" ({rec.llm_eval_tokens} tok, {rec.llm_tokens_per_sec:.1f} tok/s)"
+            if rec.llm_tokens_per_sec > 0.0
+            else ""
+        )
         lines.append(
             f"  [Step {rec.step}] Decision={rec.agent_decision} | "
-            f"LLM={rec.llm_latency_ms:.1f}ms | Tool={rec.tool_latency_ms:.1f}ms"
+            f"LLM={rec.llm_latency_ms:.1f}ms{tok_suffix} | Tool={rec.tool_latency_ms:.1f}ms"
         )
         if rec.tool_name is not None:
             args_str = json.dumps(rec.tool_arguments, ensure_ascii=False)
